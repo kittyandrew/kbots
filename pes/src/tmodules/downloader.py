@@ -20,8 +20,8 @@ from telethon.tl.types import DocumentAttributeVideo, MessageEntityUrl, MessageM
 from yt_dlp.utils import traverse_obj
 
 MATCH_RULES: dict[str, tuple[list[str], Callable[[str], bool]]] = {
-    "instagram": (["instagram.com", "facebook.com"], lambda p: "/reel/" in p),
-    "facebook": (["facebook.com"], lambda p: "/share/v/" in p),
+    "instagram": (["instagram.com"], lambda p: "/reel/" in p or p.startswith("/share/")),  # yt-dlp follows the share redirect
+    "facebook": (["facebook.com"], lambda p: "/reel/" in p or "/share/v/" in p),
     "youtube": (["youtube.com"], lambda p: p.startswith("/shorts/")),
     "twitter": (["x.com", "fixupx.com", "fxtwitter.com"], lambda p: len(p.strip("/").split("/")) > 1),
     "tiktok": (["tiktok.com", "*.tiktok.com"], bool),
