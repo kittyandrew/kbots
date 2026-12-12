@@ -78,8 +78,8 @@ export default {
       })
     })
     // Without forcing, the model can stop after its research without replying. Forcing lasts until every trigger in the
-    // context has a kbots_reply call, a rejected one too. Per trigger, not per turn: a turn a restart cut off resumes
-    // together with the triggers queued behind it, and the model answered only the newest.
+    // context has a kbots_reply call, a rejected one too. Per trigger, not per turn, so a trigger a restart cut off still
+    // forces a reply when its turn resumes.
     await ctx.session.hook("context", (event) => {
       const triggers = new Set<number>()
       const called = new Set<unknown>()
@@ -143,7 +143,7 @@ export default {
       })
       editor.add({
         name: "kbots_reply",
-        options: { codemode: false }, // a direct tool: a program inside `execute` must not be able to post
+        options: { codemode: false }, // off `execute`'s tool list; the check in execute below refuses calls from a program
         description:
           "Reply in Telegram to one trigger message. kbots posts an optional \"Verdict:\" line, then one \"- point\" line " +
           "per point followed by its `sources` as numbered superscript links. Returns `sent`, or why kbots rejected the call.",
@@ -190,7 +190,11 @@ export default {
             }
           }
         },
-        execute: async (input, { sessionID, signal }) => ({ content: await forward(sessionID, input, signal) })
+        execute: async (input, { sessionID, signal, codemode }) => {
+          // opencode lets an `execute` program call any tool the request offers directly (codemode/tool.ts `unlisted`)
+          if (codemode) throw new Error("kbots_reply is a direct tool: call it outside `execute`")
+          return { content: await forward(sessionID, input, signal) }
+        }
       })
     })
     return stats.stop

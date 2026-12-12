@@ -20,7 +20,7 @@ from ..telemetry import Rejection, Telemetry
 
 # Set on the session every trigger: a config default model loses its #variant and, when unavailable (no ChatGPT
 # login yet), silently falls back to any available model, even a free one. A session model fails the turn instead.
-MODEL = {"providerID": "openai", "id": "gpt-6.1-sol-fast", "variant": "medium"}
+MODEL = {"providerID": "openai", "id": "gpt-6.3-astra", "variant": "medium"}
 CONTEXT_BEFORE, CONTEXT_AFTER = 15, 5  # message IDs around the replied (or trigger) message sent as chat context
 MAX_POINTS, MAX_CHARS, MAX_SOURCES, MAX_VERDICT = 3, 500, 4, 40
 SUPERSCRIPT = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")

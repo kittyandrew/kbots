@@ -7,7 +7,8 @@
 
   // Appended to every agent's rules, built-ins included; last match wins, so this list decides. The sidecar
   // reads untrusted chat text, so nothing reaches files, shell, skills or subagents. `execute` runs code over
-  // `download` only; the plugin shadows its unchecked fetch. `allow`, never `ask`: an ask blocks the turn.
+  // `download` and `websearch` only; the plugin shadows its unchecked fetch, and the denied `read` and `edit`
+  // keep its `Bun.file` out. `allow`, never `ask`: an ask blocks the turn.
   "permissions": [
     { "action": "*", "resource": "*", "effect": "deny" },
     { "action": "websearch", "resource": "*", "effect": "allow" },
@@ -20,6 +21,8 @@
   // Without a provider, websearch opens a consent form and the unattended turn blocks. "kbots" is the plugin's
   // rotation over the keyless providers.
   "websearch": { "provider": "kbots" },
+
+  "experimental": { "full_codemode": true }, // websearch moves inside `execute`; release builds leave the flag off
 
   "snapshots": false // sessions sit in the server's cwd; from a git checkout (local runs, evals) every step snapshots it
 }

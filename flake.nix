@@ -22,9 +22,10 @@
       inputs.uv2nix.follows = "uv2nix";
     };
 
-    # Pinned by commit on upstream's v2 branch: V2 has no git tags. No nixpkgs.follows - upstream's nix/hashes.json
-    # matches only its own nixpkgs and bun, so following ours breaks the node_modules hash.
-    opencode.url = "github:anomalyco/opencode/229b422bd600df2a2b8d637fec5653dff779827f";
+    # v2.5.1 plus upstream's next node_modules hash fix on dev: the release commit's nix/hashes.json is stale. Keep
+    # it the rev the dotfiles opencode pin holds, which tustan builds through `follows`. No nixpkgs.follows -
+    # upstream's nix/hashes.json matches only its own nixpkgs and bun, so following ours breaks the node_modules hash.
+    opencode.url = "github:anomalyco/opencode/f261d5c71fd0654ddc8572ebb3669750ff5e2ea5";
   };
   outputs = {
     self,
