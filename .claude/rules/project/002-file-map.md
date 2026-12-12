@@ -38,9 +38,9 @@ When adding, removing, or renaming files, update this map in the same staged cha
 
 | File | Purpose |
 |------|---------|
-| `pes/opencode/opencode.jsonc` | Sidecar opencode config: default agent, permission lockdown, websearch. |
+| `pes/opencode/opencode.jsonc` | Sidecar opencode config: default agent, permission lockdown, full Code Mode. |
 | `pes/opencode/agent/factcheck.md` | Agent system prompt: rules, fact-check procedure, answer format, abuse policy. |
-| `pes/opencode/plugin/kbots/server.ts` | `kbots_reply` tool that calls back into the bot and is forced until every trigger has a call, the guarded codemode `download`, the Jina `webfetch` fallback, the keyless web search rotation, and the request hook that adds ChatGPT's hosted `web_search`. |
+| `pes/opencode/plugin/kbots/server.ts` | `kbots_reply` tool that calls back into the bot and is forced until the turn's trigger has a call, and the request hook that adds ChatGPT's hosted `web_search`. |
 | `pes/opencode/plugin/kbots/telemetry.ts` | Per-session counts from opencode's events, the latest problems and the ChatGPT plan's windows, served over the `kbots.telemetry` RPC. |
 | `pes/evals/factcheck.py` | Live behavior evals against the real sidecar with a fake Telegram. |
 

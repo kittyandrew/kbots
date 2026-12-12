@@ -19,23 +19,6 @@ const forward = async (sessionID: string, input: unknown, signal: AbortSignal) =
   return response.ok ? body : `kbots rejected the call (HTTP ${response.status}): ${body}`
 }
 
-// opencode's webfetch refuses PDFs, and many sites answer its datacenter IP with 403 (a browser user agent gets the
-// same). The keyless Jina reader (20 requests a minute) returns either as markdown; its error warnings mean it failed too.
-const readThroughJina = async (url: string, signal: AbortSignal) => {
-  const response = await fetch(`https://r.jina.ai/${url}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]) })
-  const text = await response.text()
-  const head = text.split("Markdown Content:", 1)[0]
-  return response.ok && !/^Warning: Target URL returned error|CAPTCHA|^Title: Just a moment/m.test(head) ? text : undefined
-}
-
-// For `execute` programs, which get no fetch of their own: http(s) only, since Bun's fetch also reads file:// paths.
-const download = async (url: string, signal: AbortSignal) => {
-  if (!/^https?:$/.test(new URL(url).protocol)) throw new Error("only http(s) URLs")
-  const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]) })
-  if (!response.ok) throw new Error(`HTTP ${response.status}`)
-  return await response.text()
-}
-
 // Types only: opencode validates input against these schemas before execute. kbots enforces the limits the
 // descriptions state. Never add a `pattern` keyword - it makes opencode skip validation of the whole schema.
 export default {
@@ -43,62 +26,25 @@ export default {
   setup: async (ctx) => {
     const stats = telemetry(ctx)
     await ctx.rpc.register(Telemetry, { snapshot: stats.snapshot })
-    // Keyless tiers rate-limit per IP (Parallel locks it out for minutes, Tavily has a daily cap), so searches rotate
-    // over the providers not resting; each failure in a row doubles a provider's rest, 10 minutes up to 6 hours. When
-    // all rest, the one due back first is probed. Firecrawl has no keyless access; an env key (PARALLEL_API_KEY,
-    // EXA_API_KEY, ...) raises a provider's limits, and opencode reads it.
-    const providers = ["parallel", "exa", "tavily", "tinyfish", ...(process.env.FIRECRAWL_API_KEY ? ["firecrawl"] : [])]
-    const resting = new Map<string, { failures: number; until: number }>()
-    let searches = 0
-    await ctx.websearch.transform((editor) => {
-      editor.add({
-        id: "kbots",
-        name: "Keyless providers in rotation",
-        execute: async ({ query }) => {
-          const rotated = providers.map((_, i) => providers[(searches + i) % providers.length])
-          searches++
-          const ready = rotated.filter((id) => (resting.get(id)?.until ?? 0) <= Date.now())
-          const dueFirst = rotated.reduce((a, b) => ((resting.get(a)?.until ?? 0) <= (resting.get(b)?.until ?? 0) ? a : b))
-          let failure: unknown
-          for (const providerID of ready.length ? ready : [dueFirst]) {
-            try {
-              const { results } = (await ctx.websearch.query({ query, providerID })).data
-              resting.delete(providerID)
-              stats.searched(providerID, "ok")
-              return results
-            } catch (error) {
-              failure = error
-              stats.searched(providerID, "failed")
-              const failures = (resting.get(providerID)?.failures ?? 0) + 1
-              resting.set(providerID, { failures, until: Date.now() + Math.min(600_000 * 2 ** (failures - 1), 21_600_000) })
-            }
-          }
-          throw failure
-        }
-      })
-    })
-    // Without forcing, the model can stop after its research without replying. Forcing lasts until every trigger in the
-    // context has a kbots_reply call, a rejected one too. Per trigger, not per turn, so a trigger a restart cut off still
-    // forces a reply when its turn resumes.
+    // Without forcing, the model can stop after its research without replying. Forcing lasts until the turn's trigger,
+    // the newest in the context (a turn takes one queued prompt), has a kbots_reply call, a rejected one too. Calls run
+    // inside `execute`, out of the context's tool calls, so kbots_reply records them. After a restart the record is
+    // empty and a resumed turn is forced again; kbots rejects a second answer to a trigger, and that call ends it.
+    const replied = new Set<string>() // `${sessionID} ${trigger_message_id}`
     await ctx.session.hook("context", (event) => {
-      const triggers = new Set<number>()
-      const called = new Set<unknown>()
+      let trigger: string | undefined
       for (const message of event.messages) {
         for (const part of message.content) {
-          if (message.role === "user" && part.type === "text" && part.text.startsWith("<trigger>\n")) {
-            const id = /^message_id: (\d+)$/m.exec(part.text.slice(0, part.text.indexOf("</trigger>")))?.[1] // kbots' block, not chat text
-            if (id) triggers.add(Number(id))
-          }
-          if (part.type === "tool-call" && part.name === "kbots_reply")
-            called.add((part.input as { trigger_message_id?: unknown } | undefined)?.trigger_message_id)
+          if (message.role === "user" && part.type === "text" && part.text.startsWith("<trigger>\n"))
+            trigger = /^message_id: (\d+)$/m.exec(part.text.slice(0, part.text.indexOf("</trigger>")))?.[1] // kbots' block, not chat text
         }
       }
-      if ([...triggers].every((id) => called.has(id))) return
+      if (trigger === undefined || replied.has(`${event.sessionID} ${trigger}`)) return
       event.options.allowedTools = { toolNames: Object.keys(event.tools), mode: "required" } // OpenAI tool_choice "required"
     })
-    // OpenAI's hosted web_search comes with the ChatGPT plan and opens pages that answer this server 403. opencode parses
-    // its calls but cannot request the tool, so it joins each agent step's websocket request. A session that fell back to
-    // HTTP goes without it until the sidecar restarts, and the `websearch` above stays for that.
+    // OpenAI's hosted web_search, which comes with the ChatGPT plan, searches and opens pages for the model. opencode
+    // parses its calls but cannot request the tool, so it joins each agent step's websocket request. A session that
+    // fell back to HTTP goes without it until the sidecar restarts, with only opencode's keyless websearch left.
     await ctx.session.hook(
       "experimental.ws.send",
       (event) => {
@@ -110,40 +56,10 @@ export default {
       },
       { providerID: "openai" } // the only provider that knows this tool
     )
-    // execute's built-in fetch is Bun's, which also reads file:// paths (/proc/self/environ holds this process's secrets).
-    // A program-level const shadows it, so programs reach the network only through `download`.
-    await ctx.tool.hook("execute.before", (event) => {
-      const input = event.input as { code?: unknown } | undefined
-      if (event.tool !== "execute" || typeof input?.code !== "string") return
-      event.input = { ...input, code: `const fetch = () => { throw new Error("fetch is unavailable; use tools.download") }; ${input.code}` }
-    })
     await ctx.tool.transform((editor) => {
-      editor.update("webfetch", (tool) => {
-        const direct = tool.execute
-        tool.execute = async (input, context) => {
-          try {
-            return await direct(input, context)
-          } catch (error) {
-            const { url, format } = input as { url: string; format: string }
-            // Returned, not thrown: a throw here reached the model as some other parallel call's failure.
-            const read = await readThroughJina(url, context.signal).catch(() => undefined)
-            stats.readThroughJina(read ? "ok" : "failed")
-            const text = read ?? `${url} did not open (${String(error).slice(0, 200)}).`
-            const output = { url, contentType: "text/markdown", format, output: text }
-            return { output, content: text, metadata: { contentType: output.contentType } }
-          }
-        }
-      })
-      editor.add({
-        name: "download",
-        options: { codemode: true }, // only inside `execute`, so a program returns what it filtered, not the whole file
-        description: "GET an http(s) URL and return its body as text, to parse and filter in code.",
-        input: { type: "object", additionalProperties: false, required: ["url"], properties: { url: { type: "string" } } },
-        execute: async (input, { signal }) => ({ content: await download((input as { url: string }).url, signal) })
-      })
       editor.add({
         name: "kbots_reply",
-        options: { codemode: false }, // off `execute`'s tool list; the check in execute below refuses calls from a program
+        options: { codemode: true },
         description:
           "Reply in Telegram to one trigger message. kbots posts an optional \"Verdict:\" line, then one \"- point\" line " +
           "per point followed by its `sources` as numbered superscript links. Returns `sent`, or why kbots rejected the call.",
@@ -190,9 +106,8 @@ export default {
             }
           }
         },
-        execute: async (input, { sessionID, signal, codemode }) => {
-          // opencode lets an `execute` program call any tool the request offers directly (codemode/tool.ts `unlisted`)
-          if (codemode) throw new Error("kbots_reply is a direct tool: call it outside `execute`")
+        execute: async (input, { sessionID, signal }) => {
+          replied.add(`${sessionID} ${(input as { trigger_message_id: number }).trigger_message_id}`)
           return { content: await forward(sessionID, input, signal) }
         }
       })

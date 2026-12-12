@@ -172,19 +172,6 @@ class Telemetry:
             compactions.add_metric([chat], c["compactions"])
         yield from (turns, steps, tokens, tools, retries, compactions)
 
-        search = CounterMetricFamily(
-            "kbots_factcheck_search", "Keyless search requests, by provider and outcome.", labels=["provider", "outcome"]
-        )
-        for provider, outcomes in s["search"].items():
-            for outcome, n in outcomes.items():
-                search.add_metric([provider, outcome], n)
-        jina = CounterMetricFamily(
-            "kbots_factcheck_jina", "Pages opened through the Jina reader after webfetch failed.", labels=["outcome"]
-        )
-        for outcome, n in s["jina"].items():
-            jina.add_metric([outcome], n)
-        yield from (search, jina)
-
         plan = s["plan"]
         used = GaugeMetricFamily("kbots_factcheck_plan_used_ratio", "Share of the ChatGPT plan's window used.", labels=["window"])
         resets = GaugeMetricFamily("kbots_factcheck_plan_resets_at_seconds", "When the plan's window resets.", labels=["window"])

@@ -6,23 +6,22 @@
   "default_agent": "factcheck",
 
   // Appended to every agent's rules, built-ins included; last match wins, so this list decides. The sidecar
-  // reads untrusted chat text, so nothing reaches files, shell, skills or subagents. `execute` runs code over
-  // `download` and `websearch` only; the plugin shadows its unchecked fetch, and the denied `read` and `edit`
-  // keep its `Bun.file` out. `allow`, never `ask`: an ask blocks the turn.
+  // reads untrusted chat text, so nothing reaches files, shell, skills or subagents. Every tool runs inside
+  // `execute`, whose `fetch` takes http(s) only and is checked as `webfetch`; denied `read` and `edit` keep its
+  // `Bun.file` out, and denied `shell` its `opencode:` API. `allow`, never `ask`: an ask blocks the turn.
   "permissions": [
     { "action": "*", "resource": "*", "effect": "deny" },
     { "action": "websearch", "resource": "*", "effect": "allow" },
     { "action": "webfetch", "resource": "*", "effect": "allow" },
     { "action": "kbots_reply", "resource": "*", "effect": "allow" },
-    { "action": "execute", "resource": "*", "effect": "allow" },
-    { "action": "download", "resource": "*", "effect": "allow" }
+    { "action": "execute", "resource": "*", "effect": "allow" }
   ],
 
-  // Without a provider, websearch opens a consent form and the unattended turn blocks. "kbots" is the plugin's
-  // rotation over the keyless providers.
-  "websearch": { "provider": "kbots" },
+  // Beside the hosted web_search the plugin adds: opencode's keyless providers, switching when one is rate limited.
+  // It is the only search a session has after falling back to HTTP. Unset, it opens a consent form and blocks the turn.
+  "websearch": { "provider": "random" },
 
-  "experimental": { "full_codemode": true }, // websearch moves inside `execute`; release builds leave the flag off
+  "experimental": { "full_codemode": true }, // release builds leave the flag off
 
   "snapshots": false // sessions sit in the server's cwd; from a git checkout (local runs, evals) every step snapshots it
 }

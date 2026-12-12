@@ -47,8 +47,6 @@ const isNumber = (value: unknown): value is number => typeof value === "number" 
 export function telemetry(ctx: Context) {
   const started = Date.now()
   const chats = new Map<string, Chat>()
-  const search: Record<string, Counts> = {} // keyless search provider -> ok, failed
-  const jina: Counts = {}
   const problems: Problem[] = []
   const toolNames = new Map<string, string>() // tool call id -> name: success and failure events carry only the id
   const plan: { windows: Window[]; updated: number; error: string | null } = { windows: [], updated: 0, error: null }
@@ -166,9 +164,7 @@ export function telemetry(ctx: Context) {
   const planTimer = setInterval(readPlan, PLAN_EVERY)
 
   return {
-    searched: (provider: string, outcome: "ok" | "failed") => add((search[provider] ??= {}), outcome),
-    readThroughJina: (outcome: "ok" | "failed") => add(jina, outcome),
-    snapshot: async () => ({ started, chats: Object.fromEntries(chats), search, jina, plan, problems }),
+    snapshot: async () => ({ started, chats: Object.fromEntries(chats), plan, problems }),
     stop: () => {
       stop.abort()
       clearInterval(planTimer)
