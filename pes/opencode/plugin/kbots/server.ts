@@ -57,6 +57,7 @@ export default {
       { providerID: "openai" } // the only provider that knows this tool
     )
     await ctx.tool.transform((editor) => {
+      for (const name of ["websearch", "webfetch"]) editor.update(name, (tool) => void (tool.options = { ...tool.options, codemode: true })) // opencode registers both direct
       editor.add({
         name: "kbots_reply",
         options: { codemode: true },
