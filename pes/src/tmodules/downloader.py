@@ -20,7 +20,7 @@ from telethon.tl.types import DocumentAttributeVideo, MessageEntityUrl, MessageM
 from yt_dlp.utils import traverse_obj
 
 MATCH_RULES: dict[str, tuple[list[str], Callable[[str], bool]]] = {
-    "instagram": (["instagram.com"], lambda p: "/reel/" in p or p.startswith("/share/")),  # yt-dlp follows the share redirect
+    "instagram": (["*instagram.com"], lambda p: "/reel/" in p or p.startswith("/share/")),  # yt-dlp follows the share redirect
     "facebook": (["facebook.com"], lambda p: "/reel/" in p or "/share/v/" in p),
     "youtube": (["youtube.com"], lambda p: p.startswith("/shorts/")),
     "twitter": (["x.com", "fixupx.com", "fxtwitter.com"], lambda p: len(p.strip("/").split("/")) > 1),
@@ -37,15 +37,17 @@ class Video:
     attributes: list[DocumentAttributeVideo]
 
 
-def validate_url(source: str):
+def validate_url(source: str) -> tuple[str, str] | None:
     parsed = urllib.parse.urlparse(source if source.startswith("http") else f"http://{source}")
     assert parsed.hostname, f"Somehow url without .hostname: '{source}'"
 
     hostname = parsed.hostname.removeprefix("www.")
     for platform, (domains, matches_path) in MATCH_RULES.items():
         if any(fnmatchcase(hostname, domain) for domain in domains) and matches_path(parsed.path):
-            return platform
-    return False
+            if platform == "instagram":  # Embed mirrors such as oginstagram.com keep the path; yt-dlp reads only instagram.com.
+                return platform, f"https://www.instagram.com{parsed.path}"
+            return platform, source
+    return None
 
 
 def download_by_url(url: str, output_dir: str, platform: str, logger) -> Video:
@@ -181,8 +183,9 @@ async def init(client, logger, config, **context):
             return
 
         for _, url in event.get_entities_text(MessageEntityUrl):  # Handles Telegram's UTF-16 entity offsets.
-            if not (rule := validate_url(url)):
+            if not (match := validate_url(url)):
                 continue
+            rule, url = match
 
             if rule == "funnyjunk" and preview:  # FunnyJunk needs downloading only without a Telegram preview.
                 continue
@@ -202,7 +205,7 @@ async def init(client, logger, config, **context):
                             await reply.reply(part, formatting_entities=part_entities, link_preview=False)
                     logger.info("Uploaded video for shortform video url: '%s' ...", url)
                 except (yt_dlp.utils.DownloadError, yt_dlp.utils.ExtractorError, AssertionError) as e:
-                    if rule == "twitter" and urllib.parse.urlparse(url).hostname.removeprefix("www.") == "x.com":
+                    if rule == "twitter" and cast(str, urllib.parse.urlparse(url).hostname).removeprefix("www.") == "x.com":
                         logger.warning("[%s]: Failed downloading ('%s'), just replacing url ...", url, e)
                         await event.reply(url.replace("x.com/", "fxtwitter.com/"))
                     elif rule == "tiktok":
