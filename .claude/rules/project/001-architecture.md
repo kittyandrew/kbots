@@ -34,7 +34,7 @@ To add a module, create a new file with `async def init(...)`. Keep bot-specific
 
 ## PES Fact-Check Sidecar
 
-`tmodules/factcheck.py` forwards tags in `[factcheck] chat_ids` to the `pes-opencode` sidecar, one opencode session per chat. The sidecar's plugin calls back into the bot, which validates and posts. The prompt and plugin live in `pes/opencode/`; the model is `MODEL` in `factcheck.py`. The plugin also counts what happens inside opencode, and the bot serves it with its own counts (`telemetry.py`, `docs/factcheck.md` Monitoring). Read `docs/factcheck.md` before changing any of them, and run `pes/evals/factcheck.py` after.
+`tmodules/factcheck.py` forwards tags in `[factcheck] chat_ids` to the `pes-opencode` sidecar, one opencode session per chat. The sidecar's plugin calls back into the bot, which validates and posts. The prompt and plugin live in `pes/opencode/`; the model is `MODEL` in `factcheck.py`. The plugin also counts what happens inside opencode, and the bot serves it with its own counts (`telemetry.py`, `docs/factcheck.md` Monitoring). Read `docs/factcheck.md` before changing any of them, and run `pes/evals/factcheck.py` after. The same sidecar runs the table's `vehicles` agent (below); both reach it through `sidecar.py` and `[opencode]`.
 
 ## Admin Single-Account Model
 
@@ -43,9 +43,9 @@ Admin uses one Telegram session as `client`. It handles outgoing `/purge` comman
 ## Table Generation Pipeline
 
 1. `scheduled_table()` sleeps until `table_schedule_at`, then calls `generate_table()`.
-2. `generate_table()` reads source-channel messages through the PES `user` account using the configured 6am-to-6am window.
+2. `generate_cache_for_date()`, for the daily table and each day of the weekly, reads source-channel messages through the PES `user` account using the configured 6am-to-6am window, unless the cache has the day.
 3. `is_relevant_post()` filters archive and undetermined-affiliation posts.
-4. Messages are batched in groups of 3 and sent to `parse_messages()` with semaphore-bounded concurrency.
+4. Messages are batched in groups of 3 and sent to `parse_messages()`, at most 8 sessions at once (`SESSIONS`): each batch is a throwaway `ses_table_` session of the sidecar's `vehicles` agent on `table.MODEL`, which may call only `kbots_vehicles`, exactly once. A batch that records no call or several raises and cancels the day's other batches, so a failed parse never posts as an empty table.
 5. Results are cached in JSON by `dd.mm.YYYY` date string.
 6. Items are aggregated by vehicle/status, categorized via Google Sheets vehicle types, rendered to HTML, and converted to JPEG through `imgkit`/`wkhtmltoimage`.
 7. Mondays generate a weekly summary with `asyncio.gather()` over 7 days of cache generation.

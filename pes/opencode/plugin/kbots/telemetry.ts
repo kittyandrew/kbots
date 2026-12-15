@@ -52,13 +52,14 @@ export function telemetry(ctx: Context) {
   const plan: { windows: Window[]; updated: number; error: string | null } = { windows: [], updated: 0, error: null }
   let seq = 0
 
+  const key = (session: string) => (session.startsWith("ses_table_") ? "table" : session) // the table's throwaway sessions (pes/src/tmodules/table.py) count as one chat, so labels stay bounded
   const chat = (session: string) => {
-    let entry = chats.get(session)
-    if (!entry) chats.set(session, (entry = { turns: {}, steps: {}, tokens: {}, tools: {}, retries: 0, compactions: 0 }))
+    let entry = chats.get(key(session))
+    if (!entry) chats.set(key(session), (entry = { turns: {}, steps: {}, tokens: {}, tools: {}, retries: 0, compactions: 0 }))
     return entry
   }
   const problem = (session: string, kind: string, message: string) => {
-    problems.push({ seq: ++seq, time: Date.now(), session, kind, message: message.slice(0, 300) })
+    problems.push({ seq: ++seq, time: Date.now(), session: key(session), kind, message: message.slice(0, 300) })
     if (problems.length > MAX_PROBLEMS) problems.shift()
   }
   const tokens = (entry: Chat, used: { input: number; output: number; reasoning: number; cache: { read: number; write: number } }) => {

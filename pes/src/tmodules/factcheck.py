@@ -16,6 +16,7 @@ from aiohttp import web
 from telethon import errors, events, functions, types, utils
 from telethon.extensions.html import HTMLToTelegramParser
 
+from .. import sidecar
 from ..telemetry import Rejection, Telemetry
 
 # Set on the session every trigger: a config default model loses its #variant and, when unavailable (no ChatGPT
@@ -346,8 +347,7 @@ async def init(client, logger, config, storage, **context):
     host, port = config.get("factcheck", "callback_host"), config.getint("factcheck", "callback_port")
     await web.TCPSite(runner, host, port).start()
 
-    auth = {"Authorization": aiohttp.encode_basic_auth("opencode", config.get("factcheck", "opencode_password"))}
-    opencode = aiohttp.ClientSession(base_url=config.get("factcheck", "opencode_url"), headers=auth, raise_for_status=True)
+    opencode = sidecar.connect(config)
 
     if metrics_port := config.get("factcheck", "metrics_port", fallback=""):  # getint raises on the sample's empty value
         await telemetry.serve(config.get("factcheck", "metrics_host"), int(metrics_port))

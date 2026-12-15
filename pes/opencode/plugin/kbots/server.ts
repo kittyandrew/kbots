@@ -32,6 +32,16 @@ export default {
     // empty and a resumed turn is forced again; kbots rejects a second answer to a trigger, and that call ends it.
     const replied = new Set<string>() // `${sessionID} ${trigger_message_id}`
     await ctx.session.hook("context", (event) => {
+      if (event.agent === "vehicles") {
+        // The table's result is the call itself: forced one per step until one passes opencode's schema check, then
+        // withdrawn, so a session records exactly one (pes/src/tmodules/table.py parse_messages).
+        const recorded = event.messages.some((message) =>
+          message.content.some((part) => part.type === "tool-result" && part.name === "kbots_vehicles" && part.result.type !== "error")
+        )
+        if (recorded) event.tools = {}
+        else Object.assign(event.options, { allowedTools: { toolNames: Object.keys(event.tools), mode: "required" }, parallelToolCalls: false })
+        return
+      }
       let trigger: string | undefined
       for (const message of event.messages) {
         for (const part of message.content) {
@@ -48,7 +58,7 @@ export default {
     await ctx.session.hook(
       "experimental.ws.send",
       (event) => {
-        if (event.kind !== "primary") return // skips compaction, the only other request on the socket
+        if (event.kind !== "primary" || event.agent !== "factcheck") return // skips compaction, the only other request on the socket
         const frame = JSON.parse(event.frame)
         frame.tools = [...(frame.tools ?? []), { type: "web_search" }]
         if (frame.tool_choice?.type === "allowed_tools") frame.tool_choice.tools.push({ type: "web_search" }) // else the forcing locks it out
@@ -111,6 +121,49 @@ export default {
           replied.add(`${sessionID} ${(input as { trigger_message_id: number }).trigger_message_id}`)
           return { content: await forward(sessionID, input, signal) }
         }
+      })
+      // The table's agent: kbots reads the call's input from the session, the same shape as tmodules/table.py's Item.
+      editor.add({
+        name: "kbots_vehicles",
+        description: "Record every vehicle in the posts. Call it once, with an empty list when there is none.",
+        input: {
+          type: "object",
+          additionalProperties: false,
+          required: ["vehicles"],
+          properties: {
+            vehicles: {
+              type: "array",
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["name", "status"],
+                properties: {
+                  name: {
+                    type: "string",
+                    description: "Full english vehicle name, including type (T72M1 MBT, M113 APC etc)."
+                  },
+                  ownership: {
+                    type: "string",
+                    enum: ["ru", "ua"],
+                    description: "Who the equipment belonged to originally. Omit only when the post names neither."
+                  },
+                  status: {
+                    type: "string",
+                    enum: ["damaged", "destroyed", "captured"],
+                    description: "damaged also covers equipment left behind."
+                  },
+                  post_date: {
+                    type: "string",
+                    description:
+                      "The date the post gives, as day.month.year (20.4.2024). A season with a year is its first day (winter 01.01, " +
+                      "spring 01.03, summer 01.06, fall 01.09), a month its first day, a year alone 01.12 of it. Omit when the post gives none."
+                  }
+                }
+              }
+            }
+          }
+        },
+        execute: async (input) => ({ content: `Recorded ${(input as { vehicles: unknown[] }).vehicles.length} vehicles.` })
       })
     })
     return stats.stop

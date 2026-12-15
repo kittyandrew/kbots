@@ -3,23 +3,80 @@ import json
 import re
 from collections import defaultdict
 from datetime import datetime, timedelta
-from itertools import chain, zip_longest
+from itertools import batched, zip_longest
 from pathlib import Path
 from secrets import token_hex
+from typing import Literal
 
+import aiohttp
 import imgkit
 import jinja2
 import pytz
 import sentry_sdk
 from aiocache import Cache, cached
 from markupsafe import Markup
+from pydantic import BaseModel
 from telethon import Button, TelegramClient, events
 from telethon.errors import MessageNotModifiedError
 from telethon.tl.types import ChannelParticipantsAdmins, InputMessagesFilterPinned
 
+from .. import sidecar
 from ..gsheets import get_gsheet_prompt, get_vehicle_types
-from ..llm import Item, parse_messages
 from ..template import template as table_html_template
+
+# The newest Luna on the ChatGPT plan as of Dec 15, 2026. Set on the session for the reason factcheck.py MODEL gives.
+MODEL = {"providerID": "openai", "id": "gpt-6-luna", "variant": "low"}
+# Session rules follow pes/opencode/opencode.jsonc's and win, and opencode hides a denied tool from the model.
+PERMISSIONS = [
+    {"action": "*", "resource": "*", "effect": "deny"},
+    {"action": "kbots_vehicles", "resource": "*", "effect": "allow"},
+]
+SESSIONS = asyncio.Semaphore(8)  # vehicles sessions open on the sidecar at once, across days and regenerations
+POSTS_PER_SESSION = 3
+
+
+class Item(BaseModel):  # one row of kbots_vehicles' input (pes/opencode/plugin/kbots/server.ts) and of the table cache
+    name: str
+    ownership: Literal["ru", "ua"] | None = None
+    status: Literal["damaged", "destroyed", "captured"]
+    post_date: str | None = None
+
+
+class Vehicles(BaseModel):
+    vehicles: list[Item]
+
+
+async def parse_messages(opencode: aiohttp.ClientSession, texts: list[str], extra_prompt: str) -> list[Item]:
+    """The vehicles in `texts`, read by the sidecar's vehicles agent (pes/opencode/agent/vehicles.md) in a session
+    made for this call and deleted after it."""
+    posts = "\n\n".join(f"<message>\n{t}\n</message>" for t in texts)
+    today = datetime.now().strftime("%B %d, %Y")
+    prompt = f"Today is {today}. Do not attribute dates to the future.\n\n{extra_prompt}\n\nThe posts:\n\n{posts}"
+    sid = f"ses_table_{token_hex(8)}"
+    sentry_sdk.add_breadcrumb(category="llm", message=f"Parsing {len(texts)} messages in {sid}")
+    session = {"id": sid, "title": "Losses table", "agent": "vehicles", "model": MODEL, "permissions": PERMISSIONS}
+    async with SESSIONS:
+        async with opencode.post("/api/session", json=session):  # a titled session skips a title model call
+            pass
+        try:
+            async with opencode.post(f"/api/session/{sid}/prompt", json={"text": prompt}):
+                pass
+            async with opencode.post(f"/api/experimental/session/{sid}/wait"):
+                pass
+            async with opencode.get(f"/api/session/{sid}/message", params={"limit": "200", "order": "asc"}) as response:
+                transcript = (await response.json())["data"]
+        finally:
+            async with opencode.delete(f"/api/session/{sid}"):
+                pass
+    calls = [
+        part["state"]["input"]
+        for message in transcript
+        for part in message.get("content") or []
+        if part.get("type") == "tool" and part["name"] == "kbots_vehicles" and part["state"]["status"] == "completed"
+    ]
+    if len(calls) != 1:  # the plugin forces one call and then withdraws the tool (pes/opencode/plugin/kbots/server.ts)
+        raise RuntimeError(f"{sid} recorded {len(calls)} kbots_vehicles calls, not 1")
+    return Vehicles.model_validate(calls[0]).vehicles
 
 
 def init_counter():
@@ -49,13 +106,6 @@ def is_relevant_post(message) -> bool:
     if "принадлежность не определена" in message.text.lower():
         return False
     return True
-
-
-def cache_exists(cache_fp: Path, date: str) -> bool:
-    if cache_fp.exists():
-        cache = json.loads(cache_fp.read_text())
-        return date in cache
-    return False
 
 
 def get_cache(cache_fp: Path, date: str) -> list[Item]:
@@ -133,89 +183,46 @@ def render_table(date: str, ru_losses: list[str], ru_total: str, ua_losses: list
 
 
 async def generate_cache_for_date(
-    user, source_id: int, cache_fp: Path, target_date: datetime, gsheet_id: str, gsheet_key: str, logger
+    user, opencode, source_id: int, cache_fp: Path, start: datetime, extra_prompt: str, logger, force_new=False
 ) -> list[Item]:
-    """Generate and cache data for a specific historical date if cache entry is missing."""
-    date_str = target_date.date().strftime("%d.%m.%Y")
+    """The vehicles in the posts of the day from 6:00 `start`, parsed and cached unless the cache has them."""
+    date = start.date().strftime("%d.%m.%Y")
+    # @NOTE: An empty entry is parsed again: older failed runs stored one, and a day without posts costs no session.
+    if not force_new and (cached := get_cache(cache_fp, date)):
+        return cached
 
-    # @NOTE: We re-query even when a cache entry exists but is empty. An empty cache entry could
-    # be from a failed run or a day with no posts. Re-querying is cheap when there are genuinely
-    # no posts (no LLM calls), so we prefer to verify rather than trust an empty result.
-    if cache_exists(cache_fp, date_str):
-        cached = get_cache(cache_fp, date_str)
-        if cached:
-            return cached
-
-    # Calculate the time range for the target date (6am to 6am window).
-    # @NOTE: No tz.normalize() needed here — target_date is already 6am-aligned from
-    # get_time_range() which normalizes, so replace(hour=6) is a no-op on the time component.
-    start = target_date.replace(hour=6, minute=0, second=0, microsecond=0)
     end = start + timedelta(days=1)
-
-    logger.info(f"Generating missing cache for {date_str} (range: {start} - {end})...")
-
-    relevant_posts = []
+    texts = []
     async for message in user.iter_messages(source_id, offset_date=end):
         if start > message.date:
             break
         if (start <= message.date < end) and is_relevant_post(message):
-            relevant_posts.append(message)
+            texts.append(message.raw_text)
 
-    if not relevant_posts:
-        logger.warning(f"No relevant posts for {date_str}, storing empty cache entry.")
-        store_cache(cache_fp, date_str, [])
-        return []
-
-    logger.info(f"Processing {len(relevant_posts)} posts for {date_str}...")
-    extra_prompt = await get_gsheet_prompt(gsheet_id, gsheet_key)
-
-    page_size, sem, tasks = 3, asyncio.Semaphore(8), []
-    for page in range(len(relevant_posts[::page_size])):
-        page_posts = relevant_posts[page * page_size : (page + 1) * page_size]
-        tasks.append(parse_messages([m.raw_text for m in page_posts], extra_prompt, sem))
-
-    results = list(chain(*(await asyncio.gather(*tasks))))
-    store_cache(cache_fp, date_str, results)
-    return results
+    # An empty day is still cached and drawn: the button regenerates it once posts arrive.
+    logger.info("Parsing %s relevant posts for %s ...", len(texts), date)
+    sentry_sdk.add_breadcrumb(category="table", message=f"Processing {len(texts)} posts for {date}")
+    async with asyncio.TaskGroup() as tasks:  # a failed batch cancels the rest, whose sessions are then deleted
+        pages = [tasks.create_task(parse_messages(opencode, list(p), extra_prompt)) for p in batched(texts, POSTS_PER_SESSION)]
+    vehicles = [vehicle for page in pages for vehicle in page.result()]
+    store_cache(cache_fp, date, vehicles)
+    return vehicles
 
 
-async def generate_table(user, client: TelegramClient, config, logger, force_new=False, **context):
+async def generate_table(user, client: TelegramClient, opencode, config, logger, force_new=False, **context):
     source_id = config.getint("repost", "source_id")
     target_id = context.get("send_to") or config.getint("general", "target_id")
     tz = pytz.timezone(config.get("general", "timezone"))
 
     gsheet_id = config.get("general", "gsheet_id")
     gsheet_key = config.get("general", "gsheet_key")
+    extra_prompt = await get_gsheet_prompt(gsheet_id, gsheet_key)
 
     cache_fp = Path(config.get("general", "table_cache_fp"))
 
     start, end = get_time_range(tz)
     date = start.date().strftime("%d.%m.%Y")
-    results: list[Item] = get_cache(cache_fp, date)
-    if force_new or not results:
-        relevant_posts = []
-        async for message in user.iter_messages(source_id, offset_date=end):
-            if start > message.date:
-                break
-            if (start <= message.date < end) and is_relevant_post(message):
-                relevant_posts.append(message)
-
-        if not len(relevant_posts):
-            # @NOTE: We intentionally still generate an empty table here rather than returning early.
-            # An empty table can be regenerated later via the inline button when posts arrive.
-            logger.warning("No relevant posts to process..")
-
-        logger.info("Grabbed %s relevant posts and processing..", len(relevant_posts))
-        sentry_sdk.add_breadcrumb(category="table", message=f"Processing {len(relevant_posts)} posts for {date}")
-        extra_prompt = await get_gsheet_prompt(gsheet_id, gsheet_key)
-
-        page_size, sem, tasks = 3, asyncio.Semaphore(8), []
-        for page in range(len(relevant_posts[::page_size])):
-            page_posts = relevant_posts[page * page_size : (page + 1) * page_size]
-            tasks.append(parse_messages([m.raw_text for m in page_posts], extra_prompt, sem))
-
-        results = list(chain(*(await asyncio.gather(*tasks))))
-        store_cache(cache_fp, date, results)
+    results = await generate_cache_for_date(user, opencode, source_id, cache_fp, start, extra_prompt, logger, force_new)
 
     def process_item(counter: dict, item: Item, now: datetime):
         counter = counter[item.name.upper()]
@@ -263,7 +270,7 @@ async def generate_table(user, client: TelegramClient, config, logger, force_new
         week_start = end - timedelta(days=days + 1)
         dates = [week_start + timedelta(days=d) for d in range(days + 1)]
         all_items = await asyncio.gather(
-            *[generate_cache_for_date(user, source_id, cache_fp, d, gsheet_id, gsheet_key, logger) for d in dates]
+            *[generate_cache_for_date(user, opencode, source_id, cache_fp, d, extra_prompt, logger) for d in dates]
         )
         for current_date, items in zip(dates, all_items):
             for item in items:
@@ -302,14 +309,6 @@ async def scheduled_table(config, client, user, logger, storage, **context):
         logger.info(f"Sleeping until table generation ({sleep_until_next} seconds) ...")
         await asyncio.sleep(sleep_until_next)
 
-        async for message in user.iter_messages(target_id, filter=InputMessagesFilterPinned):
-            if message.text and "#table #таблиця" in message.text:
-                try:
-                    await message.unpin()
-                except Exception:
-                    logger.exception("Failed to unpin old table message")
-                    break
-
         try:
             sentry_sdk.add_breadcrumb(category="schedule", message="Starting scheduled table generation")
             tg_files, caption, _, date = await generate_table(force_new=True, **storage)
@@ -326,28 +325,32 @@ async def scheduled_table(config, client, user, logger, storage, **context):
                 # @NOTE: Telegram albums cannot have inline buttons attached directly, so on
                 #  Mondays we post the album (daily + weekly) without caption, then a separate
                 #  text message with caption + buttons. We pin the caption message because it has
-                #  the #table tag needed for the unpin lookup on the next scheduled run.
+                #  the #table tag the unpin lookup below matches.
                 result = await client.send_file(target_id, tg_files)
                 messages = result if isinstance(result, list) else [result]
                 msg_ids = ",".join(str(m.id) for m in messages)
                 buttons.insert(0, [Button.inline("Згенерувати повторно", f"v0|{target_id}|{date}|{msg_ids}")])
                 caption_msg = await client.send_message(target_id, caption, buttons=buttons)
-                await caption_msg.pin()
             else:
-                # Single image: attach caption + buttons directly to the image and pin it.
+                # Single image: attach caption + buttons directly to the image.
                 # @NOTE: We can't encode the message ID in the button before sending (chicken-and-egg),
                 #  so single-image buttons use the old format without msg_ids. The callback handler
                 #  falls back to editing the button's own message via event.get_message() in this case.
                 buttons.insert(0, [Button.inline("Згенерувати повторно", f"v0|{target_id}|{date}")])
-                message = await client.send_file(target_id, tg_files[0], caption=caption, buttons=buttons)
-                await message.pin()
+                caption_msg = await client.send_file(target_id, tg_files[0], caption=caption, buttons=buttons)
+            await caption_msg.pin()
+            # Older tables are unpinned only now, so a failed run leaves the last one pinned.
+            async for message in user.iter_messages(target_id, filter=InputMessagesFilterPinned):
+                if message.id != caption_msg.id and message.text and "#table #таблиця" in message.text:
+                    await message.unpin()
         except Exception:
-            logger.exception("Failed to generate or post scheduled table")
+            logger.exception("Failed to generate, post or pin the scheduled table")
             await asyncio.sleep(30)
 
 
-async def init(client: TelegramClient, logger, storage, **context):
+async def init(client: TelegramClient, logger, config, storage, **context):
     logger.info("Initiating table generator ...")
+    storage["opencode"] = sidecar.connect(config)  # before the scheduled task: generate_table takes it from storage
     callback_lock, callback_cache = asyncio.Lock(), Cache(ttl=60)
 
     @cached(ttl=60 * 5)

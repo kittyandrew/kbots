@@ -41,7 +41,7 @@ The sidecar reads text any chat member writes, so assume injection sometimes suc
 kbots serves Prometheus metrics at `/metrics` when `[factcheck] metrics_port` is set (`pes/src/telemetry.py`). Labels carry chat IDs, tool names as the model calls them and fixed names; `kbots_factcheck_chat_info` maps each chat to its Telegram title.
 
 - **Counted by kbots:** tags, reply calls by outcome (sent or the rejection reason) and the time from a tag to its answer. Each scrape also computes the oldest unanswered tag.
-- **Counted by the plugin** (`pes/opencode/plugin/kbots/telemetry.ts`) from opencode's event stream, per chat: turns, model steps, tokens, tool calls, retries and compactions. It also reads the ChatGPT plan's windows every 5 minutes, as the Codex CLI does.
+- **Counted by the plugin** (`pes/opencode/plugin/kbots/telemetry.ts`) from opencode's event stream, per chat: turns, model steps, tokens, tool calls, retries and compactions. The losses table's throwaway `ses_table_` sessions (`pes/src/tmodules/table.py`) count as the one chat `table`. It also reads the ChatGPT plan's windows every 5 minutes, as the Codex CLI does.
 - **The relay:** kbots polls the plugin's `kbots.telemetry` RPC every 15 s over the sidecar's API, so Prometheus never reaches the sidecar. A restarted sidecar counts from zero again, which Prometheus reads as a counter reset.
 
 Each problem is logged once at WARNING as `factcheck-problem {"chat", "title", "kind", "message"}`; a log feed lists these lines and counts them, which a restart cannot skew. The message is an error text, or the text kbots sent back to the model; never chat or answer text.

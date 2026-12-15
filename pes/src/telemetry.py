@@ -155,10 +155,10 @@ class Telemetry:
         )
         retries = CounterMetricFamily("kbots_factcheck_retries", "Model requests opencode retried.", labels=["chat"])
         compactions = CounterMetricFamily("kbots_factcheck_compactions", "Session compactions.", labels=["chat"])
-        for chat in self.titles:  # each event at 0 before its first, as above; a restarted sidecar's counts start empty
-            seen = s["chats"].get(f"ses_tg_{chat}", {}).get("turns", {})
+        for session in {f"ses_tg_{chat}" for chat in self.titles} | {"table"}:  # each event at 0 before its first, as above
+            seen = s["chats"].get(session, {}).get("turns", {})  # a restarted sidecar's counts start empty
             for event, n in (dict.fromkeys(("started", "succeeded", "failed", "interrupted"), 0) | seen).items():
-                turns.add_metric([chat, event], n)
+                turns.add_metric([chat_of(session), event], n)
         for session, c in s["chats"].items():
             chat = chat_of(session)
             for finish, n in c["steps"].items():

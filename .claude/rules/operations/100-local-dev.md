@@ -34,7 +34,7 @@ cache_fp = data/local-dev/admin/repost_cache.pkl
 
 Use test chats/channels when possible.
 
-For the fact-check module, set `[factcheck]` in the PES config: `chat_ids` to a test chat, a random `opencode_password`, a random 32+ character `callback_token` and `opencode_url = http://127.0.0.1:4096`.
+The table and the fact-check need `[opencode]` in the PES config: `url = http://127.0.0.1:4096` and a random `password`. For the fact-check, also set `[factcheck]` `chat_ids` to a test chat and a random 32+ character `callback_token`.
 
 ## Login
 
@@ -48,10 +48,10 @@ SENTRY_ENVIRONMENT=development nix develop --command uv run vtraty-admin-bot --c
 
 ## Run
 
-The fact-check sidecar runs beside PES, with values matching the PES `[factcheck]` section. It calls the real model on the user's ChatGPT plan, so it needs the same explicit approval as a Telegram run:
+The sidecar runs beside PES, with values matching the PES `[opencode]` and `[factcheck]` sections. It calls the real model on the user's ChatGPT plan, so it needs the same explicit approval as a Telegram run:
 
 ```bash
-PES_OPENCODE_STATE=data/opencode OPENCODE_SERVER_PASSWORD=<opencode_password> \
+PES_OPENCODE_STATE=data/opencode OPENCODE_SERVER_PASSWORD=<[opencode] password> \
   KBOTS_CALLBACK_URL=http://127.0.0.1:8765 KBOTS_CALLBACK_TOKEN=<callback_token> \
   nix run .#pes-opencode -- --hostname 127.0.0.1 --port 4096
 ```

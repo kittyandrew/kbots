@@ -41,9 +41,9 @@ Breadcrumbs are logged at critical decision points so Sentry events include cont
 
 | Location | Category | What it captures |
 |----------|----------|-----------------|
-| `tmodules/table.py` — `generate_table()` | `table` | Number of posts being processed for a date |
+| `tmodules/table.py` — `generate_cache_for_date()` | `table` | Number of posts being processed for a date |
 | `tmodules/table.py` — `scheduled_table()` | `schedule` | Start of scheduled table generation |
-| `llm.py` — `parse_messages()` | `llm` | Number of messages sent to OpenAI |
+| `tmodules/table.py` — `parse_messages()` | `llm` | Number of messages and the sidecar session that parses them |
 | `tmodules/downloader.py` — handler | `downloader` | Platform and URL of video being downloaded |
 
 ### Auto-captured by SDK

@@ -17,8 +17,7 @@ When adding, removing, or renaming files, update this map in the same staged cha
 |------|---------|
 | `__main__.py` | `python -m vtraty_pes_bot` entry point. |
 | `__init__.py` | PES wrapper around `kbots_common.run_bot`; enables bot login by token and user-account login. |
-| `llm.py` | `parse_messages()` with OpenAI structured output. Models: `Item` and `Vehicles`. |
-| `prompts.py` | LLM prompt templates for equipment extraction. |
+| `sidecar.py` | `connect()`: the `pes-opencode` sidecar's opencode API from `[opencode]`, for the fact-check and the table. |
 | `gsheets.py` | Google Sheets integration for LLM reference data and vehicle type enum values. |
 | `telemetry.py` | Fact-check metrics for Prometheus and `factcheck-problem` lines: the bot's own counts plus the sidecar's, polled from its plugin. |
 | `template.py` | Jinja2 HTML template string for rendered losses tables. |
@@ -28,7 +27,7 @@ When adding, removing, or renaming files, update this map in the same staged cha
 | File | Purpose |
 |------|---------|
 | `__init__.py` | Calls `kbots_common.init_modules()` for the PES tmodule package. |
-| `table.py` | Daily/weekly equipment-loss table generation, `/table`, regeneration callbacks, and day-boundary logic. |
+| `table.py` | Daily/weekly equipment-loss table generation, `/table`, regeneration callbacks, and day-boundary logic. `parse_messages()` runs one throwaway sidecar session of the `vehicles` agent per batch (`MODEL`, `Item`). |
 | `downloader.py` | Shortform downloader using yt-dlp, `imageio-ffmpeg`, and OpenCV metadata fallback. |
 | `gatekeep.py` | New-user gatekeeper with delayed kick cancellation and optional Telegram ID age guesstimation. |
 | `watermark.py` | `/watermark` command for images/videos using OpenCV and `imageio-ffmpeg`. |
@@ -40,7 +39,8 @@ When adding, removing, or renaming files, update this map in the same staged cha
 |------|---------|
 | `pes/opencode/opencode.jsonc` | Sidecar opencode config: default agent, permission lockdown, full Code Mode. |
 | `pes/opencode/agent/factcheck.md` | Agent system prompt: rules, fact-check procedure, answer format, abuse policy. |
-| `pes/opencode/plugin/kbots/server.ts` | `kbots_reply` tool that calls back into the bot and is forced until the turn's trigger has a call, and the request hook that adds ChatGPT's hosted `web_search`. |
+| `pes/opencode/agent/vehicles.md` | The losses table's agent: extraction rules and examples for `kbots_vehicles`. |
+| `pes/opencode/plugin/kbots/server.ts` | `kbots_reply` tool that calls back into the bot and is forced until the turn's trigger has a call, the request hook that adds ChatGPT's hosted `web_search` to fact-check turns, and the table's `kbots_vehicles` tool, forced one call per step until it records, then withdrawn. |
 | `pes/opencode/plugin/kbots/telemetry.ts` | Per-session counts from opencode's events, the latest problems and the ChatGPT plan's windows, served over the `kbots.telemetry` RPC. |
 | `pes/evals/factcheck.py` | Live behavior evals against the real sidecar with a fake Telegram. |
 
